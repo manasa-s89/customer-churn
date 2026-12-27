@@ -175,6 +175,18 @@ async def normalize_vercel_paths(request: Request, call_next):
     """
     current_path = request.scope.get("path", "")
 
+    # Vercel rewrites can deliver the function pathname rather than the incoming
+    # URL and omit the original-path headers. The rewrite passes the matched
+    # pathname explicitly so GET, POST and PUT keep their intended API route.
+    if current_path in ("/", "/api/index.py", "/api/index", "/api/index.py/", "/api/index/"):
+        routed_path = request.query_params.get("__churniq_path")
+        if routed_path and routed_path.startswith("/") and not routed_path.startswith("//"):
+            if routed_path.startswith("/api/"):
+                routed_path = routed_path[4:]
+            request.scope["path"] = routed_path
+            request.scope["raw_path"] = routed_path.encode("utf-8")
+            return await call_next(request)
+
     # Never touch static assets, documentation paths, favicon, or already correct API paths
     if current_path.startswith((
         "/static", "/docs", "/redoc", "/openapi.json", "/favicon.ico",

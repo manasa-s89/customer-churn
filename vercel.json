@@ -9,8 +9,8 @@
   },
   "rewrites": [
     {
-      "source": "/((?!static|favicon\\.ico).*)",
-      "destination": "/api/index.py"
+      "source": "/:path((?!static|favicon\\.ico|api/index\\.py$).*)",
+      "destination": "/api/index.py?__churniq_path=/:path"
     }
   ]
 }
