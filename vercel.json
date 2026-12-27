@@ -1,16 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "buildCommand": null,
+  "outputDirectory": null,
   "functions": {
-    "api/index.py": {
+    "app.py": {
       "maxDuration": 30,
       "includeFiles": "{customer churn/static/**,customer churn/models/**,customer churn/churn.db,customer churn/public/**,static/**,public/**,churn.db}",
       "excludeFiles": "{**/.venv/**,**/venv/**,redist/**,licenses/**,readmes/**,**/*.exe,**/*.dll,**/data/*.csv,**/test*.py,**/train.py,**/generate_data.py}"
     }
-  },
-  "rewrites": [
-    {
-      "source": "/((?!static|favicon\\.ico).*)",
-      "destination": "/api/index.py"
-    }
-  ]
+  }
 }

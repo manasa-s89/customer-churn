@@ -41,6 +41,37 @@ const state = {
 };
 
 const API_BASE = '';
+let crmRoutePromise = null;
+const CRM_ROUTE_MODES = ['native', '/api/index.py', '/app.py', '/main.py'];
+function crmRouteUrl(path, mode) {
+  const url = new URL(path, window.location.origin);
+  if (mode === 'native') return url.pathname + url.search;
+  const query = new URLSearchParams(url.search);
+  query.set('__churniq_path', url.pathname);
+  return mode + '?' + query.toString();
+}
+async function findCrmRoute() {
+  for (const mode of CRM_ROUTE_MODES) {
+    try {
+      const res = await fetch(crmRouteUrl('/health', mode), {headers: {'Accept':'application/json'}, signal: AbortSignal.timeout(6000)});
+      if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) continue;
+      const data = await res.json();
+      if (data.status === 'healthy' && data.database === 'connected' && data.domain === 'OTT Video Streaming') return mode;
+    } catch (_) { /* Try another read-only health route, not another write. */ }
+  }
+  throw new Error('ChurnIQ API unavailable (dashboard demo data only)');
+}
+async function crmFetch(path, options) {
+  if (!crmRoutePromise) crmRoutePromise = findCrmRoute().catch(err => {crmRoutePromise = null; throw err;});
+  const mode = await crmRoutePromise;
+  const res = await fetch(crmRouteUrl(path, mode), options);
+  if (!res.headers.get('content-type')?.includes('application/json')) {
+    crmRoutePromise = null;
+    throw new Error('ChurnIQ returned an invalid API response');
+  }
+  return res;
+}
+
 
 /**
  * Extract clean, human-readable error messages from API JSON responses.
@@ -144,19 +175,23 @@ function refreshCurrentPage() {
 // ============================================================================
 async function checkApiHealth() {
   try {
-    const res = await fetch(`${API_BASE}/health`);
+    const res = await crmFetch(`${API_BASE}/health`);
     if (res.ok) {
       const data = await res.json();
       const dbStatus = document.getElementById('sidebar-db-status');
       if (dbStatus) {
-        dbStatus.textContent = data.database === 'connected' ? 'DB Connected' : 'DB Active';
+        dbStatus.textContent = data.database === 'connected' ? 'DB Connected' : 'DB unavailable';
       }
       const modelStatus = document.getElementById('sidebar-model-status');
       if (modelStatus) {
-        modelStatus.textContent = 'Logistic Regression';
+        modelStatus.textContent = data.model_status === 'model_artifact_ready' ? 'Model ready' : 'Calibrated fallback';
       }
     }
   } catch (err) {
+    const dbStatus = document.getElementById('sidebar-db-status');
+    if (dbStatus) dbStatus.textContent = 'Offline demo data';
+    const modelStatus = document.getElementById('sidebar-model-status');
+    if (modelStatus) modelStatus.textContent = 'API unverified';
     console.warn('Backend running in standalone/calibrated mode.');
   }
 }
@@ -166,7 +201,7 @@ async function checkApiHealth() {
 // ============================================================================
 async function loadOverviewAnalytics() {
   try {
-    const res = await fetch(`${API_BASE}/analytics/overview`);
+    const res = await crmFetch(`${API_BASE}/analytics/overview`);
     if (res.ok) {
       const data = await res.json();
       renderOverviewKPIs(data);
@@ -730,7 +765,7 @@ async function loadCustomers() {
     if (state.filters.search) params.append('search', state.filters.search);
     params.append('limit', '250');
 
-    const res = await fetch(`${API_BASE}/customers?${params.toString()}`);
+    const res = await crmFetch(`${API_BASE}/customers?${params.toString()}`);
     if (res.ok) {
       const data = await res.json();
       state.customers = data.customers || [];
@@ -965,7 +1000,7 @@ async function handleSinglePredictSubmit(e) {
   };
 
   try {
-    const res = await fetch(`${API_BASE}/predict`, {
+    const res = await crmFetch(`${API_BASE}/predict`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -1159,7 +1194,7 @@ async function executeBatchUpload() {
   formData.append('file', state.batchFile);
 
   try {
-    const res = await fetch(`${API_BASE}/upload_csv`, {
+    const res = await crmFetch(`${API_BASE}/upload_csv`, {
       method: 'POST',
       headers: {
         'x-forwarded-uri': '/upload_csv'
@@ -1240,7 +1275,7 @@ if (dropzone) {
 // ============================================================================
 async function loadInterventions() {
   try {
-    const res = await fetch(`${API_BASE}/interventions`);
+    const res = await crmFetch(`${API_BASE}/interventions`);
     if (res.ok) {
       const data = await res.json();
       state.interventions = data || [];
@@ -1361,7 +1396,7 @@ function renderInterventionsTable(items) {
 
 async function updateInterventionStatus(id, newStatus) {
   try {
-    const res = await fetch(`${API_BASE}/interventions/${id}`, {
+    const res = await crmFetch(`${API_BASE}/interventions/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: newStatus, notes: `Status updated to ${newStatus} via ChurnIQ Dashboard.` })
@@ -1423,7 +1458,7 @@ async function handleLogInterventionSubmit(e) {
   };
 
   try {
-    const res = await fetch(`${API_BASE}/intervene`, {
+    const res = await crmFetch(`${API_BASE}/intervene`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -1455,7 +1490,7 @@ async function openCustomerDetail(customerId) {
   document.getElementById('detail-explanation-summary').textContent = 'Loading subscriber risk drivers & SHAP attribution...';
 
   try {
-    const res = await fetch(`${API_BASE}/customers/${customerId}`);
+    const res = await crmFetch(`${API_BASE}/customers/${customerId}`);
     if (res.ok) {
       const data = await res.json();
       renderCustomerDetailDrawer(data);
@@ -1813,7 +1848,7 @@ function initLiveSimulation() {
 
 async function checkSimulatorStatus() {
   try {
-    const res = await fetch(`${API_BASE}/simulate/live-events/status`);
+    const res = await crmFetch(`${API_BASE}/simulate/live-events/status`);
     if (res.ok) {
       const data = await res.json();
       updateSimulatorUI(data.is_running);
@@ -1826,7 +1861,7 @@ async function checkSimulatorStatus() {
 async function toggleLiveSimulation() {
   const endpoint = isSimulatorRunning ? '/simulate/live-events/stop' : '/simulate/live-events/start';
   try {
-    const res = await fetch(`${API_BASE}${endpoint}`, { method: 'POST' });
+    const res = await crmFetch(`${API_BASE}${endpoint}`, { method: 'POST' });
     if (res.ok) {
       const data = await res.json();
       updateSimulatorUI(data.is_running);
@@ -1856,7 +1891,7 @@ async function stepLiveEvent() {
   if (btn) btn.disabled = true;
 
   try {
-    const res = await fetch(`${API_BASE}/simulate/live-events/step`, { method: 'POST' });
+    const res = await crmFetch(`${API_BASE}/simulate/live-events/step`, { method: 'POST' });
     if (res.ok) {
       const data = await res.json();
       displaySimulatedEventInTicker(data);
@@ -1892,7 +1927,7 @@ function displaySimulatedEventInTicker(evt) {
 
 async function pollLiveUpdates() {
   try {
-    const simRes = await fetch(`${API_BASE}/simulate/live-events/status`);
+    const simRes = await crmFetch(`${API_BASE}/simulate/live-events/status`);
     if (simRes.ok) {
       const simData = await simRes.json();
       updateSimulatorUI(simData.is_running);
@@ -1902,7 +1937,7 @@ async function pollLiveUpdates() {
     }
 
     if (state.activePage === 'overview') {
-      const ovRes = await fetch(`${API_BASE}/analytics/overview`);
+      const ovRes = await crmFetch(`${API_BASE}/analytics/overview`);
       if (ovRes.ok) {
         const ovData = await ovRes.json();
         renderOverviewKPIs(ovData);

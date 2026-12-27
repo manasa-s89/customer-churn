@@ -34,6 +34,9 @@ if os.getenv("TESTING") != "1":
 
 # Default to local SQLite database, or use PostgreSQL if DATABASE_URL is set
 DATABASE_URL = os.getenv("DATABASE_URL")
+# Preview deployments must not modify the production PostgreSQL database.
+if os.getenv("VERCEL_ENV") == "preview":
+    DATABASE_URL = None
 
 db_dir = os.path.dirname(os.path.abspath(__file__))
 default_db_path = os.path.join(db_dir, "churn.db")

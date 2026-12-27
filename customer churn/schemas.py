@@ -138,6 +138,8 @@ class PredictResponse(BaseModel):
     recommended_action: str
     suggested_interventions: List[InterventionSuggestion]
     raw_features: Optional[Dict[str, Any]] = None
+    prediction_source: str = "unknown"
+    persisted: bool = False
 
 
 class InterveneRequest(BaseModel):
