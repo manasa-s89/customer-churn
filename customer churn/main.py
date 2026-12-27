@@ -175,6 +175,10 @@ async def normalize_vercel_paths(request: Request, call_next):
     """
     current_path = request.scope.get("path", "")
 
+    # Preview-only diagnostic to verify which route Vercel actually forwards.
+    if request.query_params.get("__churniq_probe") == "1":
+        return JSONResponse({"preview_route_probe": True, "path": current_path, "forwarded_path": request.query_params.get("__churniq_path"), "captured_path": request.query_params.get("path"), "commit": os.getenv("VERCEL_GIT_COMMIT_SHA"), "path_headers": {h: request.headers.get(h, "").split("?")[0] for h in ("x-forwarded-uri", "x-original-uri", "x-rewrite-url", "x-vercel-matched-path", "x-matched-path") if request.headers.get(h)}})
+
     # Vercel rewrites can deliver the function pathname rather than the incoming
     # URL and omit the original-path headers. The rewrite passes the matched
     # pathname explicitly so GET, POST and PUT keep their intended API route.
