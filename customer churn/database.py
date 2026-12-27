@@ -6,7 +6,7 @@ Supports SQLite (default) and PostgreSQL via DATABASE_URL environment variable.
 import os
 import shutil
 import tempfile
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -33,10 +33,21 @@ if os.getenv("TESTING") != "1":
             break
 
 # Default to local SQLite database, or use PostgreSQL if DATABASE_URL is set
-DATABASE_URL = os.getenv("DATABASE_URL")
-# Preview deployments must not modify the production PostgreSQL database.
-if os.getenv("VERCEL_ENV") == "preview":
-    DATABASE_URL = None
+def configured_database_url(environ):
+    """Only explicitly configured, isolated databases may be used in previews."""
+    if environ.get("TESTING") == "1":
+        return None
+    if environ.get("VERCEL_ENV") == "preview":
+        preview_url = environ.get("CHURNIQ_PREVIEW_DATABASE_URL")
+        production_url = environ.get("DATABASE_URL")
+        if preview_url and production_url and preview_url == production_url:
+            # Fail rather than silently letting a preview modify production data.
+            raise RuntimeError("Preview database must be separate from the production database")
+        return preview_url
+    return environ.get("DATABASE_URL")
+
+
+DATABASE_URL = configured_database_url(os.environ)
 
 db_dir = os.path.dirname(os.path.abspath(__file__))
 default_db_path = os.path.join(db_dir, "churn.db")
@@ -251,12 +262,13 @@ def _seed_from_sqlite(db, sqlite_path):
     conn.close()
 
 
-def _check_and_seed_database():
+def _check_and_seed_database(session=None):
     """Seed customers, churn_scores, and interventions if DB is empty, preventing duplicate cold-start seeding."""
     import models_db
     from sqlalchemy import func
 
-    with SessionLocal() as db:
+    from contextlib import nullcontext
+    with (nullcontext(session) if session is not None else SessionLocal()) as db:
         try:
             cust_count = db.query(func.count(models_db.CustomerRecord.customer_id)).scalar() or 0
         except Exception as e:
@@ -386,7 +398,18 @@ def init_db():
     """Initialize database tables and seed Postgres/SQLite on first start."""
     try:
         import models_db  # noqa: F401
-        Base.metadata.create_all(bind=engine)
-        _check_and_seed_database()
+        if engine.dialect.name == "postgresql":
+            # The transaction-scoped lock serializes schema creation and seed checks
+            # across cold starts, including with Neon's transaction pooler.
+            with engine.begin() as connection:
+                connection.execute(text("SELECT pg_advisory_xact_lock(824150177)"))
+                Base.metadata.create_all(bind=connection)
+                # Keep the lock and schema transaction open. Seed via a session
+                # bound to this connection so it can see the newly created tables.
+                with SessionLocal(bind=connection, join_transaction_mode="create_savepoint") as db:
+                    _check_and_seed_database(db)
+        else:
+            Base.metadata.create_all(bind=engine)
+            _check_and_seed_database()
     except Exception as e:
-        print(f"[!] Warning: Database init_db failed: {e}")
+        print(f"[!] Warning: Database init_db failed ({type(e).__name__})")

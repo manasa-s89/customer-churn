@@ -639,9 +639,10 @@ def health_check(db: Session = Depends(get_db)):
     """Verify backend API health, database connectivity, and model artifact status."""
     db_status = "connected"
     try:
-        db.execute(text("SELECT 1"))
-    except Exception as e:
-        db_status = f"unhealthy: {str(e)}"
+        db.query(models_db.CustomerRecord.customer_id).limit(1).all()
+        db.query(models_db.StreamNestEventReceipt.event_id).limit(1).all()
+    except Exception:
+        db_status = "unhealthy"
 
     explainer = get_explainer()
     model_status = "model_artifact_ready" if explainer is not None else "using_calibrated_fallback"
@@ -649,7 +650,7 @@ def health_check(db: Session = Depends(get_db)):
     db_type = "postgres" if "postgres" in engine.dialect.name.lower() else "sqlite"
 
     return {
-        "status": "healthy",
+        "status": "healthy" if db_status == "connected" else "unhealthy",
         "domain": "OTT Video Streaming",
         "risk_tiers": RISK_TIER_ORDER,
         "database": db_status,
