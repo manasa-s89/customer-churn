@@ -161,3 +161,16 @@ class InterventionRecord(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class StreamNestEventReceipt(Base):
+    """Deduplicated, privacy-minimised OTT event receipt (no contact details)."""
+    __tablename__ = "streamnest_event_receipts"
+
+    event_id = Column(String(128), primary_key=True)
+    customer_id = Column(String(64), nullable=False, index=True)
+    event_type = Column(String(40), nullable=False)
+    session_key = Column(String(256), nullable=True, index=True)
+    progress_seconds = Column(Float, nullable=True)
+    delta_seconds = Column(Float, nullable=False, default=0.0)
+    received_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)

@@ -175,14 +175,10 @@ async def normalize_vercel_paths(request: Request, call_next):
     """
     current_path = request.scope.get("path", "")
 
-    # Preview-only diagnostic to verify which route Vercel actually forwards.
-    if request.query_params.get("__churniq_probe") == "1":
-        return JSONResponse({"preview_route_probe": True, "path": current_path, "forwarded_path": request.query_params.get("__churniq_path"), "captured_path": request.query_params.get("path"), "commit": os.getenv("VERCEL_GIT_COMMIT_SHA"), "path_headers": {h: request.headers.get(h, "").split("?")[0] for h in ("x-forwarded-uri", "x-original-uri", "x-rewrite-url", "x-vercel-matched-path", "x-matched-path") if request.headers.get(h)}})
-
     # Vercel rewrites can deliver the function pathname rather than the incoming
     # URL and omit the original-path headers. The rewrite passes the matched
     # pathname explicitly so GET, POST and PUT keep their intended API route.
-    if current_path in ("/", "/api/index.py", "/api/index", "/api/index.py/", "/api/index/"):
+    if current_path in ("/", "/app.py", "/app", "/main.py", "/main", "/api/index.py", "/api/index", "/api/index.py/", "/api/index/"):
         routed_path = request.query_params.get("__churniq_path")
         if routed_path and routed_path.startswith("/") and not routed_path.startswith("//"):
             if routed_path.startswith("/api/"):
@@ -472,7 +468,7 @@ def _fallback_predict(customer_dict: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _process_single_prediction(customer: CustomerInput, db: Session) -> PredictResponse:
+def _process_single_prediction(customer: CustomerInput, db: Session, *, strict_persistence: bool = False) -> PredictResponse:
     """Core prediction pipeline: runs model, explainability, rule recommender, and persists records."""
     cust_id = customer.customer_id or f"OTT-{uuid.uuid4().hex[:5].upper()}"
 
@@ -492,6 +488,7 @@ def _process_single_prediction(customer: CustomerInput, db: Session) -> PredictR
     }
 
     # 1. Run ML Prediction & Explainability
+    prediction_source = "model"
     explainer = get_explainer()
     if explainer is not None:
         try:
@@ -501,8 +498,10 @@ def _process_single_prediction(customer: CustomerInput, db: Session) -> PredictR
             import traceback
             traceback.print_exc()
             print(f"[!] Error in explainer inference: {e}. Using calibrated fallback.")
+            prediction_source = "calibrated_fallback"
             res = _fallback_predict(cust_dict)
     else:
+        prediction_source = "calibrated_fallback"
         res = _fallback_predict(cust_dict)
 
     prob = float(res["churn_probability"])
@@ -525,6 +524,7 @@ def _process_single_prediction(customer: CustomerInput, db: Session) -> PredictR
 
     now = datetime.now(timezone.utc)
 
+    persisted = False
     # 3. Persist / Upsert Subscriber Record (database write must not crash inference)
     if db is not None:
         try:
@@ -600,6 +600,7 @@ def _process_single_prediction(customer: CustomerInput, db: Session) -> PredictR
                     db.add(new_intervention)
 
             db.commit()
+            persisted = True
         except Exception as db_err:
             import traceback
             traceback.print_exc()
@@ -608,6 +609,8 @@ def _process_single_prediction(customer: CustomerInput, db: Session) -> PredictR
                 db.rollback()
             except Exception:
                 pass
+            if strict_persistence:
+                raise
 
     return PredictResponse(
         customer_id=cust_id,
@@ -621,6 +624,8 @@ def _process_single_prediction(customer: CustomerInput, db: Session) -> PredictR
         recommended_action=legacy_action,
         suggested_interventions=[InterventionSuggestion(**a) for a in suggested_actions],
         raw_features=cust_dict,
+        prediction_source=prediction_source,
+        persisted=persisted,
     )
 
 
@@ -1760,6 +1765,10 @@ def get_dashboard(request: Request):
                     )
 
     return HTMLResponse(content=build_inlined_dashboard_html(), status_code=200)
+
+from streamnest_bridge import register_streamnest_routes
+register_streamnest_routes(app, _process_single_prediction)
+
 
 if __name__ == "__main__":
     import uvicorn
